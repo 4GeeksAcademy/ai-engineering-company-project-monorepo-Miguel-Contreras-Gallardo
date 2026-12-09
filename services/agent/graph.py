@@ -1,0 +1,200 @@
+"""Compiled, traceable LangGraph flow for grounded TrackFlow answers."""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from threading import Lock
+from typing import Any, TypedDict
+
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, START, StateGraph
+
+from services.rag.pipeline import generate_answer, retrieve
+
+logger = logging.getLogger(__name__)
+
+NO_CONTEXT_ANSWER = "No tengo información suficiente sobre eso en la base de conocimiento."
+
+
+class AgentState(TypedDict, total=False):
+    """Minimal state required to route and answer one question."""
+
+    question: str
+    context: list[dict[str, Any]]
+    answer: str
+    error: str
+    route: str
+    trace_id: str
+    trace: list[dict[str, Any]]
+
+
+_TRACE_STORE: dict[str, list[dict[str, Any]]] = {}
+_TRACE_LOCK = Lock()
+
+
+def _event(
+    state: AgentState,
+    node: str,
+    output: dict[str, Any],
+) -> list[dict[str, Any]]:
+    event = {
+        "node": node,
+        "output": output,
+        "timestamp": time.time(),
+    }
+    return [*state.get("trace", []), event]
+
+
+def receive_question(state: AgentState) -> dict[str, Any]:
+    question = state.get("question", "").strip()
+    if not question:
+        return {
+            "question": "",
+            "error": "La pregunta no puede estar vacía.",
+            "route": "error",
+            "trace": _event(
+                state,
+                "receive_question",
+                {"route": "error", "error": "empty_question"},
+            ),
+        }
+    return {
+        "question": question,
+        "route": "retrieve",
+        "trace": _event(
+            state,
+            "receive_question",
+            {"route": "retrieve", "question": question},
+        ),
+    }
+
+
+def retrieve_context(state: AgentState) -> dict[str, Any]:
+    context = retrieve(state["question"])
+    route = "generate" if context else "no_context"
+    return {
+        "context": context,
+        "route": route,
+        "trace": _event(
+            state,
+            "retrieve",
+            {
+                "route": route,
+                "context_count": len(context),
+                "source_documents": [
+                    item.get("source_document")
+                    for item in context
+                    if item.get("source_document")
+                ],
+            },
+        ),
+    }
+
+
+def generate_response(state: AgentState) -> dict[str, Any]:
+    answer = generate_answer(state["question"], state["context"])
+    return {
+        "answer": answer,
+        "route": "done",
+        "trace": _event(
+            state,
+            "generate",
+            {"route": "done", "answer": answer},
+        ),
+    }
+
+
+def answer_without_context(state: AgentState) -> dict[str, Any]:
+    return {
+        "answer": NO_CONTEXT_ANSWER,
+        "route": "done",
+        "trace": _event(
+            state,
+            "no_context",
+            {"route": "done", "answer": NO_CONTEXT_ANSWER},
+        ),
+    }
+
+
+def answer_error(state: AgentState) -> dict[str, Any]:
+    error = state.get("error", "No se pudo procesar la pregunta.")
+    return {
+        "answer": error,
+        "route": "error",
+        "trace": _event(
+            state,
+            "error",
+            {"route": "error", "error": error},
+        ),
+    }
+
+
+def _question_route(state: AgentState) -> str:
+    return state.get("route", "error")
+
+
+def _context_route(state: AgentState) -> str:
+    return state.get("route", "no_context")
+
+
+def _save_trace(state: AgentState) -> None:
+    trace_id = state["trace_id"]
+    with _TRACE_LOCK:
+        _TRACE_STORE[trace_id] = [*state.get("trace", [])]
+
+
+def build_graph():
+    """Build and compile the graph with a checkpointer on every transition."""
+    builder = StateGraph(AgentState)
+    builder.add_node("receive_question", receive_question)
+    builder.add_node("retrieve", retrieve_context)
+    builder.add_node("generate", generate_response)
+    builder.add_node("no_context", answer_without_context)
+    builder.add_node("error", answer_error)
+    builder.add_conditional_edges(
+        "receive_question",
+        _question_route,
+        {"retrieve": "retrieve", "error": "error"},
+    )
+    builder.add_conditional_edges(
+        "retrieve",
+        _context_route,
+        {"generate": "generate", "no_context": "no_context"},
+    )
+    builder.add_edge(START, "receive_question")
+    builder.add_edge("generate", END)
+    builder.add_edge("no_context", END)
+    builder.add_edge("error", END)
+    return builder.compile(checkpointer=MemorySaver())
+
+
+agent_graph = build_graph()
+
+
+def run_agent(question: str) -> dict[str, Any]:
+    """Run the compiled graph and persist its inspectable trace."""
+    trace_id = str(uuid.uuid4())
+    initial_state: AgentState = {
+        "question": question,
+        "trace_id": trace_id,
+        "trace": [],
+    }
+    result = agent_graph.invoke(
+        initial_state,
+        config={"configurable": {"thread_id": trace_id}},
+    )
+    _save_trace(result)
+    return {
+        "trace_id": trace_id,
+        "answer": result.get("answer", ""),
+        "trace": result.get("trace", []),
+    }
+
+
+def get_trace(trace_id: str) -> list[dict[str, Any]] | None:
+    """Return a previously completed trace, if it exists."""
+    with _TRACE_LOCK:
+        trace = _TRACE_STORE.get(trace_id)
+        return None if trace is None else [*trace]
