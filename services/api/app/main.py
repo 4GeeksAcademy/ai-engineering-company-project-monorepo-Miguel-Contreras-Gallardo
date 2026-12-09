@@ -22,6 +22,7 @@ from app.routers.incidents import router as incidents_router
 from app.routers.telemetry import router as telemetry_router
 from app.routers.telemetry_reports import router as telemetry_reports_router
 from app.routers.rag import router as rag_router
+from app.routers.agent import router as agent_router
 from app.schemas.health import HealthResponse
 
 # The reporting service is a sibling package in the monorepo and is copied
@@ -100,6 +101,7 @@ def create_app() -> FastAPI:
     application.include_router(articles.router)
     application.include_router(inventory.router)
     application.include_router(rag_router)
+    application.include_router(agent_router)
 
     # Alias bajo /api para que las rutas RELATIVAS del frontend (/api/articles/,
     # /api/inventory/*, /api/telemetry/events) también existan cuando el frontend

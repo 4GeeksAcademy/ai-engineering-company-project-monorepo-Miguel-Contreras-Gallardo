@@ -10,10 +10,10 @@ from services.rag import pipeline
 CORPUS = Path("docs/company-knowledge-base")
 
 
-def test_corpus_contains_four_documents_and_three_chunks_each():
+def test_corpus_contains_five_documents_and_three_chunks_each():
     chunks = load_corpus(CORPUS)
 
-    assert len({chunk.source_document for chunk in chunks}) == 4
+    assert len({chunk.source_document for chunk in chunks}) == 5
     for source in {chunk.source_document for chunk in chunks}:
         assert sum(chunk.source_document == source for chunk in chunks) >= 3
 

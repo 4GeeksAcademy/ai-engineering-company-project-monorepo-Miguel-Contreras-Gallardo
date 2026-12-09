@@ -81,8 +81,13 @@ def chunk_document(path: Path, max_chars: int = 500) -> list[KnowledgeChunk]:
     return chunks
 
 
-def load_corpus(corpus_dir: Path) -> list[KnowledgeChunk]:
+def load_corpus(
+    corpus_dir: Path,
+    *,
+    additional_documents: tuple[Path, ...] = (),
+) -> list[KnowledgeChunk]:
     paths = sorted(corpus_dir.glob("*.es.md"))
+    paths.extend(path for path in additional_documents if path.is_file())
     if not paths:
         raise FileNotFoundError(f"No Spanish Markdown documents found in {corpus_dir}")
     return [chunk for path in paths for chunk in chunk_document(path)]
