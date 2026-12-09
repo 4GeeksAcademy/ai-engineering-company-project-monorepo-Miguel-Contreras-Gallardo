@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
 from threading import Lock
@@ -12,10 +13,28 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from services.rag.pipeline import generate_answer, retrieve
+from services.agent.tools import (
+    ArticleToolRequest,
+    IncidentToolRequest,
+    _ticket_id,
+    query_articles,
+    query_incidents,
+)
 
 logger = logging.getLogger(__name__)
 
 NO_CONTEXT_ANSWER = "No tengo información suficiente sobre eso en la base de conocimiento."
+TOOL_KEYWORDS = {
+    "incidents": (
+        "ticket",
+        "incidencia",
+        "incidencias",
+        "estado de la incidencia",
+        "avería",
+    ),
+    "articles": ("sku", "producto", "artículo", "articulo", "stock", "inventario"),
+}
+RAG_KEYWORDS = ("base de conocimiento", "documentación", "briefing", "según")
 
 
 class AgentState(TypedDict, total=False):
@@ -28,6 +47,8 @@ class AgentState(TypedDict, total=False):
     route: str
     trace_id: str
     trace: list[dict[str, Any]]
+    tool_plan: list[str]
+    tool_results: dict[str, dict[str, Any]]
 
 
 _TRACE_STORE: dict[str, list[dict[str, Any]]] = {}
@@ -60,15 +81,75 @@ def receive_question(state: AgentState) -> dict[str, Any]:
                 {"route": "error", "error": "empty_question"},
             ),
         }
+    question_lower = question.lower()
+    plan = [
+        tool
+        for tool, keywords in TOOL_KEYWORDS.items()
+        if any(keyword in question_lower for keyword in keywords)
+    ]
+    if not plan:
+        plan = ["retrieve"]
+    elif any(keyword in question_lower for keyword in RAG_KEYWORDS):
+        plan.append("retrieve")
     return {
         "question": question,
-        "route": "retrieve",
+        "tool_plan": plan,
+        "route": plan[0],
+        "tool_results": {},
         "trace": _event(
             state,
             "receive_question",
-            {"route": "retrieve", "question": question},
+            {"route": plan[0], "tool_plan": plan, "question": question},
         ),
     }
+
+
+def tool_incidents(state: AgentState) -> dict[str, Any]:
+    result = query_incidents(
+        IncidentToolRequest(
+            ticket_id=_ticket_id_from_question(state["question"]),
+            q=state["question"],
+        )
+    )
+    return _tool_result(state, "incidents", result.model_dump())
+
+
+def tool_articles(state: AgentState) -> dict[str, Any]:
+    result = query_articles(
+        ArticleToolRequest(sku=_sku_from_question(state["question"]))
+    )
+    return _tool_result(state, "articles", result.model_dump())
+
+
+def _tool_result(
+    state: AgentState,
+    tool: str,
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    completed = [*state.get("tool_results", {}).keys(), tool]
+    plan = state.get("tool_plan", [])
+    next_route = next(
+        (item for item in plan if item not in completed),
+        "retrieve" if "retrieve" in plan else "generate",
+    )
+    return {
+        "route": next_route,
+        "tool_results": {**state.get("tool_results", {}), tool: result},
+        "trace": _event(
+            state,
+            f"tool_{tool}",
+            {"route": next_route, "status": result["status"]},
+        ),
+    }
+
+
+def _ticket_id_from_question(question: str):
+    return _ticket_id(question)
+
+
+def _sku_from_question(question: str) -> str | None:
+    match = re.search(r"\b[A-Z][A-Z0-9_-]{2,}\b", question)
+    return match.group(0) if match else None
 
 
 def retrieve_context(state: AgentState) -> dict[str, Any]:
@@ -94,7 +175,17 @@ def retrieve_context(state: AgentState) -> dict[str, Any]:
 
 
 def generate_response(state: AgentState) -> dict[str, Any]:
-    answer = generate_answer(state["question"], state["context"])
+    context = state.get("context", [])
+    tool_answer = "\n\n".join(
+        result["message"] for result in state.get("tool_results", {}).values()
+    )
+    if context:
+        generated_answer = generate_answer(state["question"], context)
+        answer = "\n\n".join(
+            part for part in (tool_answer, generated_answer) if part
+        )
+    else:
+        answer = tool_answer or NO_CONTEXT_ANSWER
     return {
         "answer": answer,
         "route": "done",
@@ -139,6 +230,14 @@ def _context_route(state: AgentState) -> str:
     return state.get("route", "no_context")
 
 
+def _ticket_route(state: AgentState) -> str:
+    return state.get("route", "generate")
+
+
+def _article_route(state: AgentState) -> str:
+    return state.get("route", "generate")
+
+
 def _save_trace(state: AgentState) -> None:
     trace_id = state["trace_id"]
     with _TRACE_LOCK:
@@ -150,13 +249,30 @@ def build_graph():
     builder = StateGraph(AgentState)
     builder.add_node("receive_question", receive_question)
     builder.add_node("retrieve", retrieve_context)
+    builder.add_node("tool_incidents", tool_incidents)
+    builder.add_node("tool_articles", tool_articles)
     builder.add_node("generate", generate_response)
     builder.add_node("no_context", answer_without_context)
     builder.add_node("error", answer_error)
     builder.add_conditional_edges(
         "receive_question",
         _question_route,
-        {"retrieve": "retrieve", "error": "error"},
+        {
+            "retrieve": "retrieve",
+            "incidents": "tool_incidents",
+            "articles": "tool_articles",
+            "error": "error",
+        },
+    )
+    builder.add_conditional_edges(
+        "tool_incidents",
+        _ticket_route,
+        {"articles": "tool_articles", "retrieve": "retrieve", "generate": "generate"},
+    )
+    builder.add_conditional_edges(
+        "tool_articles",
+        _article_route,
+        {"incidents": "tool_incidents", "retrieve": "retrieve", "generate": "generate"},
     )
     builder.add_conditional_edges(
         "retrieve",

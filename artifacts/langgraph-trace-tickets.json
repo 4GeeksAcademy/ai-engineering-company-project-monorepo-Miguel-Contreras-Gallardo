@@ -1,0 +1,33 @@
+{
+  "trace_id": "3e3b5a01-d985-432c-b502-abc773f5c59c",
+  "answer": "Ticket 4e0a8035-7fcf-4972-b6f7-7489e3e4e534: estado reported, categoría almacen, prioridad alta.",
+  "trace": [
+    {
+      "node": "receive_question",
+      "output": {
+        "route": "incidents",
+        "tool_plan": [
+          "incidents"
+        ],
+        "question": "¿Cuál es el estado del ticket 4e0a8035-7fcf-4972-b6f7-7489e3e4e534?"
+      },
+      "timestamp": 1796822562.1713295
+    },
+    {
+      "node": "tool_incidents",
+      "output": {
+        "route": "generate",
+        "status": "ok"
+      },
+      "timestamp": 1796822562.1822786
+    },
+    {
+      "node": "generate",
+      "output": {
+        "route": "done",
+        "answer": "Ticket 4e0a8035-7fcf-4972-b6f7-7489e3e4e534: estado reported, categoría almacen, prioridad alta."
+      },
+      "timestamp": 1796822562.1829677
+    }
+  ]
+}

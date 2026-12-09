@@ -1,2 +1,39 @@
-...............                                                          [100%]
-15 passed in 7.62s
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0 -- /workspaces/ai-engineering-company-project-monorepo-Miguel-Contreras-Gallardo/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /workspaces/ai-engineering-company-project-monorepo-Miguel-Contreras-Gallardo
+configfile: pyproject.toml
+plugins: langsmith-0.16.10, anyio-4.16.0
+collecting ... collected 11 items / 1 error
+
+==================================== ERRORS ====================================
+________________ ERROR collecting tests/pipelines/test_agent.py ________________
+ImportError while importing test module '/workspaces/ai-engineering-company-project-monorepo-Miguel-Contreras-Gallardo/tests/pipelines/test_agent.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/pipelines/test_agent.py:16: in <module>
+    from app.main import create_app  # noqa: E402
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+services/api/app/main.py:44: in <module>
+    from app.routers import articles, inventory
+services/api/app/routers/articles.py:8: in <module>
+    from app.db.base import SessionLocal
+services/api/app/db/base.py:8: in <module>
+    engine = create_engine(settings.database_url, echo=settings.debug)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.12/site-packages/sqlalchemy/util/deprecations.py:281: in warned
+    return fn(*args, **kwargs)  # type: ignore[no-any-return]
+           ^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.12/site-packages/sqlalchemy/engine/create.py:602: in create_engine
+    dbapi = dbapi_meth(**dbapi_args)
+            ^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.12/site-packages/sqlalchemy/dialects/postgresql/psycopg.py:497: in import_dbapi
+    import psycopg
+E   ModuleNotFoundError: No module named 'psycopg'
+=========================== short test summary info ============================
+ERROR tests/pipelines/test_agent.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+============================== 1 error in 20.72s ===============================
