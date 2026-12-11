@@ -8,6 +8,7 @@ import time
 import uuid
 from threading import Lock
 from typing import Any, TypedDict
+from uuid import UUID
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -15,13 +16,15 @@ from langgraph.graph import END, START, StateGraph
 from services.rag.pipeline import generate_answer, retrieve
 from services.agent.tools import (
     ArticleToolRequest,
-    IncidentToolRequest,
-    _ticket_id,
     query_articles,
-    query_incidents,
 )
+from mcps.trackflow.client import query_incidents_via_mcp
 
 logger = logging.getLogger(__name__)
+
+# Kept as a graph-level seam for callers that inspect or monkeypatch tool
+# integrations; incident execution itself goes through the MCP client below.
+query_incidents = query_incidents_via_mcp
 
 NO_CONTEXT_ANSWER = "No tengo información suficiente sobre eso en la base de conocimiento."
 TOOL_KEYWORDS = {
@@ -105,13 +108,21 @@ def receive_question(state: AgentState) -> dict[str, Any]:
 
 
 def tool_incidents(state: AgentState) -> dict[str, Any]:
-    result = query_incidents(
-        IncidentToolRequest(
-            ticket_id=_ticket_id_from_question(state["question"]),
-            q=state["question"],
-        )
-    )
-    return _tool_result(state, "incidents", result.model_dump())
+    ticket_id = _ticket_id_from_question(state["question"])
+    arguments = {
+        "ticket_id": str(ticket_id) if ticket_id else None,
+        "query": state["question"],
+    }
+    result = query_incidents(arguments)
+    if "message" not in result:
+        result = {
+            **result,
+            "message": result.get(
+                "error_code",
+                "No se pudo completar la consulta de incidencias.",
+            ),
+        }
+    return _tool_result(state, "incidents", result)
 
 
 def tool_articles(state: AgentState) -> dict[str, Any]:
@@ -144,7 +155,13 @@ def _tool_result(
 
 
 def _ticket_id_from_question(question: str):
-    return _ticket_id(question)
+    match = re.search(
+        r"\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-"
+        r"[89ab][0-9a-f]{3}-[0-9a-f]{12}\b",
+        question,
+        re.IGNORECASE,
+    )
+    return UUID(match.group(0)) if match else None
 
 
 def _sku_from_question(question: str) -> str | None:

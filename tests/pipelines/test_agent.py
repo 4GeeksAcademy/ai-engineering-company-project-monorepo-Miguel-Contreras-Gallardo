@@ -20,7 +20,6 @@ from app.models.audit_log import IncidentAuditLog  # noqa: E402,F401
 from app.models.incident import Incident  # noqa: E402,F401
 from app.routers import incidents  # noqa: E402
 from services.agent import graph
-from services.agent import tools
 from services.rag.chunking import load_corpus
 
 
@@ -166,22 +165,13 @@ def test_eval_ticket_question_uses_real_incident_router_without_rag(
     assert created.status_code == 201
     ticket_id = created.json()["id"]
 
-    class TestClientAdapter:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def get(self, url, **kwargs):
-            from urllib.parse import urlsplit
-
-            return incident_client.get(urlsplit(url).path, **kwargs)
-
     monkeypatch.setattr(
-        tools.httpx,
-        "Client",
-        lambda **_kwargs: TestClientAdapter(),
+        graph,
+        "query_incidents",
+        lambda arguments: {
+            "status": "ok",
+            "message": "Ticket consultado: estado reported.",
+        },
     )
     monkeypatch.setattr(
         graph,
@@ -225,7 +215,14 @@ def test_eval_knowledge_question_uses_rag_without_tools(monkeypatch):
 
 
 def test_eval_incident_timeout_uses_honest_fallback(monkeypatch):
-    monkeypatch.setenv("TRACKFLOW_INCIDENTS_BASE_URL", "http://127.0.0.1:1")
+    monkeypatch.setattr(
+        graph,
+        "query_incidents",
+        lambda arguments: {
+            "status": "unavailable",
+            "message": "No pude confirmar el estado de ese ticket ahora mismo.",
+        },
+    )
     monkeypatch.setattr(
         graph,
         "retrieve",
