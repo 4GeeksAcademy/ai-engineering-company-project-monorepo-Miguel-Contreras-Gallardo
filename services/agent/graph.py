@@ -19,7 +19,16 @@ from agents.guardrails import (
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
-from services.rag.pipeline import generate_answer, retrieve
+from services.agent.memory import (
+    AgentEvaluation,
+    MemoryDecision,
+    MemoryStore,
+    PendingProposal,
+    classify_memory_decision,
+    evaluate_interaction,
+    utc_now,
+)
+from services.rag.pipeline import generate_answer, generate_answer_evaluated, retrieve
 from services.agent.tools import (
     ArticleToolRequest,
     query_articles,
@@ -31,6 +40,8 @@ logger = logging.getLogger(__name__)
 # Kept as a graph-level seam for callers that inspect or monkeypatch tool
 # integrations; incident execution itself goes through the MCP client below.
 query_incidents = query_incidents_via_mcp
+_ORIGINAL_GENERATE_ANSWER = generate_answer
+memory_store = MemoryStore()
 
 NO_CONTEXT_ANSWER = "No tengo información suficiente sobre eso en la base de conocimiento."
 TOOL_KEYWORDS = {
@@ -59,6 +70,9 @@ class AgentState(TypedDict, total=False):
     tool_plan: list[str]
     tool_results: dict[str, dict[str, Any]]
     input_kind: str
+    session_id: str
+    author: str
+    pending_proposal: dict[str, Any] | None
 
 
 _TRACE_STORE: dict[str, list[dict[str, Any]]] = {}
@@ -200,7 +214,17 @@ def _sku_from_question(question: str) -> str | None:
 
 
 def retrieve_context(state: AgentState) -> dict[str, Any]:
-    context = retrieve(state["question"])
+    memories = memory_store.retrieve(state["question"])
+    memory_context = [
+        {
+            "source_document": "verified_memory",
+            "section": item["category"],
+            "text": item["text"],
+            "memory_id": item["memory_id"],
+        }
+        for item in memories
+    ]
+    context = [*memory_context, *retrieve(state["question"])]
     route = "generate" if context else "no_context"
     return {
         "context": context,
@@ -221,6 +245,40 @@ def retrieve_context(state: AgentState) -> dict[str, Any]:
     }
 
 
+def _evaluate_answer(
+    question: str,
+    context: list[dict[str, Any]],
+    fallback_answer: str | None = None,
+) -> AgentEvaluation:
+    if fallback_answer is not None:
+        return evaluate_interaction(question, fallback_answer)
+    if generate_answer is not _ORIGINAL_GENERATE_ANSWER:
+        return evaluate_interaction(question, generate_answer(question, context))
+    return generate_answer_evaluated(question, context)
+
+
+def _pending_from_evaluation(
+    state: AgentState,
+    evaluation: AgentEvaluation,
+) -> PendingProposal | None:
+    proposal = evaluation.propuesta_memoria
+    if not proposal.should_propose or state.get("pending_proposal"):
+        return None
+    pending = PendingProposal(
+        proposal_id=str(uuid.uuid4()),
+        fact=proposal.fact,
+        category=str(proposal.category),
+        reason=proposal.reason,
+        entity_key=proposal.entity_key,
+        source_message=state["question"],
+        session_id=state.get("session_id", state["trace_id"]),
+        author=state.get("author", "unknown"),
+        created_at=utc_now(),
+    )
+    memory_store.record_proposal(pending)
+    return pending
+
+
 def generate_response(state: AgentState) -> dict[str, Any]:
     context = state.get("context", [])
     tool_results = list(state.get("tool_results", {}).values())
@@ -234,22 +292,34 @@ def generate_response(state: AgentState) -> dict[str, Any]:
         for name, result in state.get("tool_results", {}).items()
     ]
     if context:
-        generated_answer = generate_answer(
+        evaluation = _evaluate_answer(
             state["question"],
             [*context, *tool_context],
         )
         answer = "\n\n".join(
-            part for part in (tool_answer, generated_answer) if part
+            part for part in (tool_answer, evaluation.answer) if part
         )
     else:
-        answer = tool_answer or NO_CONTEXT_ANSWER
+        evaluation = _evaluate_answer(
+            state["question"],
+            tool_context,
+            fallback_answer=tool_answer or NO_CONTEXT_ANSWER,
+        )
+        answer = evaluation.answer
     answer = validate_output(
-        answer,
+        evaluation.answer if context else answer,
         input_kind=InputKind(state.get("input_kind", InputKind.TRACKFLOW.value)),
         observer=_observer(state),
     )
+    pending = _pending_from_evaluation(state, evaluation)
+    if pending:
+        answer = (
+            f"{answer}\n\n¿Quieres que recuerde este dato operativo para "
+            "futuras sesiones? [Sí / No / Editar]"
+        )
     return {
         "answer": answer,
+        "pending_proposal": pending.model_dump() if pending else None,
         "route": "done",
         "trace": _event(
             state,
@@ -376,8 +446,49 @@ def build_graph():
 agent_graph = build_graph()
 
 
-def run_agent(question: str) -> dict[str, Any]:
+def run_agent(
+    question: str,
+    *,
+    session_id: str | None = None,
+    author: str = "unknown",
+) -> dict[str, Any]:
     """Run the compiled graph and persist its inspectable trace."""
+    session_id = session_id or str(uuid.uuid4())
+    config = {"configurable": {"thread_id": session_id}}
+    previous = agent_graph.get_state(config)
+    previous_values = previous.values or {}
+    pending_raw = previous_values.get("pending_proposal")
+    memory_decision: str | None = None
+
+    if pending_raw:
+        pending = PendingProposal.model_validate(pending_raw)
+        decision_result = classify_memory_decision(question, pending)
+        resolved = memory_store.resolve_proposal(pending, decision_result)
+        memory_decision = resolved.value
+        agent_graph.update_state(config, {"pending_proposal": None})
+        if decision_result.decision is MemoryDecision.AMBIGUOUS:
+            pass
+        elif decision_result.remaining_message:
+            question = decision_result.remaining_message
+        else:
+            acknowledgement = {
+                MemoryDecision.APPROVED: "He guardado el dato operativo para futuras sesiones.",
+                MemoryDecision.EDITED: "He guardado la versión editada del dato operativo.",
+                MemoryDecision.REJECTED: "De acuerdo, no guardaré ese dato en memoria.",
+                MemoryDecision.DISCARDED_AMBIGUOUS: (
+                    "La propuesta se descartó porque la respuesta no fue clara."
+                ),
+            }[resolved]
+            return {
+                "session_id": session_id,
+                "trace_id": str(uuid.uuid4()),
+                "answer": acknowledgement,
+                "trace": [],
+                "guardrails": {},
+                "memory_decision": memory_decision,
+                "pending_proposal": None,
+            }
+
     trace_id = str(uuid.uuid4())
     observer = StructuredGuardrailLogger()
     with _TRACE_LOCK:
@@ -401,28 +512,37 @@ def run_agent(question: str) -> dict[str, Any]:
             }
         ]
         result = {
+            "session_id": session_id,
             "trace_id": trace_id,
             "answer": answer,
             "trace": trace,
             "guardrails": observer.summary(),
+            "memory_decision": memory_decision,
+            "pending_proposal": None,
         }
         _save_trace({"trace_id": trace_id, "trace": trace})
         return result
     initial_state: AgentState = {
         "question": question,
         "trace_id": trace_id,
+        "session_id": session_id,
+        "author": author,
+        "pending_proposal": None,
         "trace": [],
     }
     result = agent_graph.invoke(
         initial_state,
-        config={"configurable": {"thread_id": trace_id}},
+        config=config,
     )
     _save_trace(result)
     return {
+        "session_id": session_id,
         "trace_id": trace_id,
         "answer": result.get("answer", ""),
         "trace": result.get("trace", []),
         "guardrails": observer.summary(),
+        "memory_decision": memory_decision,
+        "pending_proposal": result.get("pending_proposal"),
     }
 
 

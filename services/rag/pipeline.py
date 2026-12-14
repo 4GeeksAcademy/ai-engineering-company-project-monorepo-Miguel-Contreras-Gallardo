@@ -13,6 +13,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models
 
 from agents.guardrails import build_prompt, sanitize_external_context
+from services.agent.memory import AgentEvaluation
 from services.rag.chunking import load_corpus
 
 load_dotenv()
@@ -132,16 +133,39 @@ def retrieve(
 
 def generate_answer(question: str, context: list[dict[str, Any]]) -> str:
     """Generate a Spanish answer grounded only in retrieved payloads."""
+    return generate_answer_evaluated(question, context).answer
+
+
+def generate_answer_evaluated(
+    question: str,
+    context: list[dict[str, Any]],
+) -> AgentEvaluation:
+    """Make one structured model call for the answer and memory proposal."""
     if not context:
-        return "No hay información suficiente en la base de conocimiento."
+        return AgentEvaluation(
+            answer="No hay información suficiente en la base de conocimiento."
+        )
     context_text = sanitize_external_context(context)
     response = _client().chat.completions.create(
         model=GENERATION_MODEL_ID,
         temperature=0,
+        response_format={
+            "type": "json_schema",
+            "json_schema": {
+                "name": "trackflow_agent_evaluation",
+                "strict": True,
+                "schema": AgentEvaluation.model_json_schema(),
+            },
+        },
         messages=[
             {
                 "role": "system",
-                "content": build_prompt(question, context_text),
+                "content": (
+                    f"{build_prompt(question, context_text)}\n"
+                    "Return only JSON matching the requested schema. The "
+                    "propuesta_memoria field must be empty unless the user "
+                    "provided a safe, reusable TrackFlow operational fact."
+                ),
             },
             {
                 "role": "user",
@@ -149,7 +173,10 @@ def generate_answer(question: str, context: list[dict[str, Any]]) -> str:
             },
         ],
     )
-    return response.choices[0].message.content or ""
+    content = response.choices[0].message.content
+    if not content:
+        raise ValueError("The model returned an empty structured evaluation.")
+    return AgentEvaluation.model_validate_json(content)
 
 
 def query(question: str) -> str:
