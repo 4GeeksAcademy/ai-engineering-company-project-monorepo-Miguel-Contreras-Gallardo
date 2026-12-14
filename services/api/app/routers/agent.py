@@ -13,12 +13,18 @@ router = APIRouter(prefix="/agent", tags=["agent"])
 
 class AgentQuestion(BaseModel):
     question: str = Field(max_length=2000)
+    session_id: str | None = Field(default=None, max_length=120)
+    author: str = Field(default="unknown", max_length=200)
 
 
 @router.post("/query")
 def ask_agent(request: AgentQuestion):
     try:
-        return run_agent(request.question)
+        return run_agent(
+            request.question,
+            session_id=request.session_id,
+            author=request.author,
+        )
     except Exception as exc:
         logger.exception("Agent graph failed")
         raise HTTPException(
