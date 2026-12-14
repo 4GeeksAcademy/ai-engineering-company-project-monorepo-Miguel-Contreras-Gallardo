@@ -12,6 +12,7 @@ from openai import OpenAI
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
 
+from agents.guardrails import build_prompt, sanitize_external_context
 from services.rag.chunking import load_corpus
 
 load_dotenv()
@@ -133,31 +134,18 @@ def generate_answer(question: str, context: list[dict[str, Any]]) -> str:
     """Generate a Spanish answer grounded only in retrieved payloads."""
     if not context:
         return "No hay información suficiente en la base de conocimiento."
-    context_text = "\n\n".join(
-        f"Fuente: {item.get('source_document', 'desconocida')}\n"
-        f"Sección: {item.get('section', 'desconocida')}\n"
-        f"{item.get('text', '')}"
-        for item in context
-    )
+    context_text = sanitize_external_context(context)
     response = _client().chat.completions.create(
         model=GENERATION_MODEL_ID,
         temperature=0,
         messages=[
             {
                 "role": "system",
-                "content": (
-                    "Eres un asistente comercial de TrackFlow. Responde en "
-                    "español, de forma precisa y profesional, usando solo el "
-                    "contexto proporcionado. No inventes tarifas, descuentos, "
-                    "SLA, plazos ni excepciones. Las devoluciones "
-                    "internacionales requieren gestión manual y cualquier "
-                    "descuento de almacenamiento requiere aprobación. Si el "
-                    "contexto no contiene la respuesta, indícalo claramente."
-                ),
+                "content": build_prompt(question, context_text),
             },
             {
                 "role": "user",
-                "content": f"Contexto:\n{context_text}\n\nPregunta: {question}",
+                "content": question,
             },
         ],
     )
