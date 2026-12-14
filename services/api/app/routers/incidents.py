@@ -274,3 +274,38 @@ def transition_status(
             detail=f"Incidencia {incident_id} no encontrada",
         )
     return incident
+
+
+@router.patch(
+    "/{incident_id}/status",
+    response_model=IncidentResponse,
+    summary="Actualizar estado de incidencia (ciclo de vida)",
+    description="Alias HTTP explícito para el cambio de estado del ciclo de vida. "
+                "Usa la misma máquina de estados y auditoría que /transition.",
+)
+def update_status(
+    incident_id: UUID,
+    data: IncidentTransition,
+    db: Session = Depends(get_db),
+):
+    service = IncidentService(db)
+    try:
+        incident = service.transition_status(
+            incident_id=incident_id,
+            new_status=data.status,
+            changed_by=data.changed_by,
+            reason=data.reason,
+            resolution=data.resolution,
+            resolved_by=data.resolved_by,
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(e),
+        )
+    if not incident:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incidencia {incident_id} no encontrada",
+        )
+    return incident

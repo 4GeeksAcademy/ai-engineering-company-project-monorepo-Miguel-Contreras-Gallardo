@@ -1,0 +1,28 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0 -- /workspaces/ai-engineering-company-project-monorepo-Miguel-Contreras-Gallardo/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /workspaces/ai-engineering-company-project-monorepo-Miguel-Contreras-Gallardo
+configfile: pyproject.toml
+plugins: langsmith-0.16.10, anyio-4.16.0
+collecting ... collected 18 items
+
+tests/pipelines/test_agent.py::test_eval_retrieval_precedes_generation PASSED [  5%]
+tests/pipelines/test_agent.py::test_eval_empty_question_ends_with_clear_error PASSED [ 11%]
+tests/pipelines/test_agent.py::test_eval_no_context_avoids_generation PASSED [ 16%]
+tests/pipelines/test_agent.py::test_eval_answer_is_grounded_in_real_briefing_chunks PASSED [ 22%]
+tests/pipelines/test_agent.py::test_eval_ticket_question_uses_real_incident_router_without_rag PASSED [ 27%]
+tests/pipelines/test_agent.py::test_eval_knowledge_question_uses_rag_without_tools PASSED [ 33%]
+tests/pipelines/test_agent.py::test_eval_incident_timeout_uses_honest_fallback PASSED [ 38%]
+tests/pipelines/test_forecast_sales.py::test_forecast_split_uses_eight_years_and_has_no_leakage PASSED [ 44%]
+tests/pipelines/test_forecast_sales.py::test_temporal_cross_validation_preserves_chronological_fold_order PASSED [ 50%]
+tests/pipelines/test_pipeline.py::test_m01_task_calculates_known_on_time_delivery_rate PASSED [ 55%]
+tests/pipelines/test_pipeline.py::test_m01_task_blocks_without_complete_authoritative_cohort PASSED [ 61%]
+tests/pipelines/test_pipeline.py::test_m01_task_rejects_staging_path_outside_protected_raw_directory PASSED [ 66%]
+tests/pipelines/test_pipeline.py::test_m01_delivery_event_task_rejects_malformed_allowlist_payload PASSED [ 72%]
+tests/pipelines/test_rag.py::test_corpus_contains_five_documents_and_three_chunks_each PASSED [ 77%]
+tests/pipelines/test_rag.py::test_chunking_rejects_short_documents PASSED [ 83%]
+tests/pipelines/test_rag.py::test_chunking_keeps_sentence_boundaries PASSED [ 88%]
+tests/pipelines/test_rag.py::test_retrieve_filters_scores_and_returns_only_payload PASSED [ 94%]
+tests/pipelines/test_rag.py::test_query_returns_generated_string_without_raw_chunks PASSED [100%]
+
+============================== 18 passed in 8.70s ==============================
