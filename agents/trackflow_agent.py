@@ -55,7 +55,7 @@ class TrackFlowAgent:
             self.memory_writer(user_input)
         return answer
 
-    def guardrail_summary(self) -> dict[str, dict[str, int]]:
+    def guardrail_summary(self) -> dict[str, Any]:
         return self.observer.summary()
 
     def classify(self, user_input: str) -> GuardrailDecision:

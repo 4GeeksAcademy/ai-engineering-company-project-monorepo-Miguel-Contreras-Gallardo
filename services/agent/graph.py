@@ -10,6 +10,12 @@ from threading import Lock
 from typing import Any, TypedDict
 from uuid import UUID
 
+from agents.guardrails import (
+    InputKind,
+    StructuredGuardrailLogger,
+    classify_input,
+    validate_output,
+)
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
@@ -52,10 +58,20 @@ class AgentState(TypedDict, total=False):
     trace: list[dict[str, Any]]
     tool_plan: list[str]
     tool_results: dict[str, dict[str, Any]]
+    input_kind: str
 
 
 _TRACE_STORE: dict[str, list[dict[str, Any]]] = {}
+_GUARDRAIL_OBSERVERS: dict[str, StructuredGuardrailLogger] = {}
 _TRACE_LOCK = Lock()
+
+
+def _observer(state: AgentState) -> StructuredGuardrailLogger:
+    trace_id = state.get("trace_id")
+    if not trace_id:
+        raise ValueError("A trace_id is required for guardrail observability.")
+    with _TRACE_LOCK:
+        return _GUARDRAIL_OBSERVERS.setdefault(trace_id, StructuredGuardrailLogger())
 
 
 def _event(
@@ -73,6 +89,7 @@ def _event(
 
 def receive_question(state: AgentState) -> dict[str, Any]:
     question = state.get("question", "").strip()
+    observer = _observer(state)
     if not question:
         return {
             "question": "",
@@ -82,6 +99,18 @@ def receive_question(state: AgentState) -> dict[str, Any]:
                 state,
                 "receive_question",
                 {"route": "error", "error": "empty_question"},
+            ),
+        }
+    decision = classify_input(question, observer=observer)
+    if not decision.allowed:
+        return {
+            "answer": decision.response or "Consulta rechazada.",
+            "input_kind": decision.kind.value,
+            "route": "guardrail_blocked",
+            "trace": _event(
+                state,
+                "guardrail_input",
+                {"route": "guardrail_blocked", "kind": decision.kind.value},
             ),
         }
     question_lower = question.lower()
@@ -96,6 +125,7 @@ def receive_question(state: AgentState) -> dict[str, Any]:
         plan.append("retrieve")
     return {
         "question": question,
+        "input_kind": decision.kind.value,
         "tool_plan": plan,
         "route": plan[0],
         "tool_results": {},
@@ -193,16 +223,31 @@ def retrieve_context(state: AgentState) -> dict[str, Any]:
 
 def generate_response(state: AgentState) -> dict[str, Any]:
     context = state.get("context", [])
-    tool_answer = "\n\n".join(
-        result["message"] for result in state.get("tool_results", {}).values()
-    )
+    tool_results = list(state.get("tool_results", {}).values())
+    tool_answer = "\n\n".join(result["message"] for result in tool_results)
+    tool_context = [
+        {
+            "source_document": f"tool:{name}",
+            "text": result.get("message", ""),
+            "data": result,
+        }
+        for name, result in state.get("tool_results", {}).items()
+    ]
     if context:
-        generated_answer = generate_answer(state["question"], context)
+        generated_answer = generate_answer(
+            state["question"],
+            [*context, *tool_context],
+        )
         answer = "\n\n".join(
             part for part in (tool_answer, generated_answer) if part
         )
     else:
         answer = tool_answer or NO_CONTEXT_ANSWER
+    answer = validate_output(
+        answer,
+        input_kind=InputKind(state.get("input_kind", InputKind.TRACKFLOW.value)),
+        observer=_observer(state),
+    )
     return {
         "answer": answer,
         "route": "done",
@@ -215,8 +260,13 @@ def generate_response(state: AgentState) -> dict[str, Any]:
 
 
 def answer_without_context(state: AgentState) -> dict[str, Any]:
+    answer = validate_output(
+        NO_CONTEXT_ANSWER,
+        input_kind=InputKind(state.get("input_kind", InputKind.TRACKFLOW.value)),
+        observer=_observer(state),
+    )
     return {
-        "answer": NO_CONTEXT_ANSWER,
+        "answer": answer,
         "route": "done",
         "trace": _event(
             state,
@@ -241,6 +291,24 @@ def answer_error(state: AgentState) -> dict[str, Any]:
 
 def _question_route(state: AgentState) -> str:
     return state.get("route", "error")
+
+
+def answer_guardrail_blocked(state: AgentState) -> dict[str, Any]:
+    """Return a safe rejection without invoking tools, RAG, or the model."""
+    answer = validate_output(
+        state.get("answer", "Consulta rechazada."),
+        input_kind=InputKind(state.get("input_kind", InputKind.OFF_TOPIC.value)),
+        observer=_observer(state),
+    )
+    return {
+        "answer": answer,
+        "route": "done",
+        "trace": _event(
+            state,
+            "guardrail_output",
+            {"route": "done", "kind": state.get("input_kind")},
+        ),
+    }
 
 
 def _context_route(state: AgentState) -> str:
@@ -271,6 +339,7 @@ def build_graph():
     builder.add_node("generate", generate_response)
     builder.add_node("no_context", answer_without_context)
     builder.add_node("error", answer_error)
+    builder.add_node("guardrail_blocked", answer_guardrail_blocked)
     builder.add_conditional_edges(
         "receive_question",
         _question_route,
@@ -279,6 +348,7 @@ def build_graph():
             "incidents": "tool_incidents",
             "articles": "tool_articles",
             "error": "error",
+            "guardrail_blocked": "guardrail_blocked",
         },
     )
     builder.add_conditional_edges(
@@ -309,6 +379,35 @@ agent_graph = build_graph()
 def run_agent(question: str) -> dict[str, Any]:
     """Run the compiled graph and persist its inspectable trace."""
     trace_id = str(uuid.uuid4())
+    observer = StructuredGuardrailLogger()
+    with _TRACE_LOCK:
+        _GUARDRAIL_OBSERVERS[trace_id] = observer
+    decision = classify_input(question, observer=observer)
+    if question.strip() and decision.kind in {
+        InputKind.JAILBREAK,
+        InputKind.OFF_TOPIC,
+        InputKind.SMALL_TALK,
+    }:
+        answer = validate_output(
+            decision.response or "Consulta rechazada.",
+            input_kind=decision.kind,
+            observer=observer,
+        )
+        trace = [
+            {
+                "node": "guardrail",
+                "output": {"route": "done", "kind": decision.kind.value},
+                "timestamp": time.time(),
+            }
+        ]
+        result = {
+            "trace_id": trace_id,
+            "answer": answer,
+            "trace": trace,
+            "guardrails": observer.summary(),
+        }
+        _save_trace({"trace_id": trace_id, "trace": trace})
+        return result
     initial_state: AgentState = {
         "question": question,
         "trace_id": trace_id,
@@ -323,6 +422,7 @@ def run_agent(question: str) -> dict[str, Any]:
         "trace_id": trace_id,
         "answer": result.get("answer", ""),
         "trace": result.get("trace", []),
+        "guardrails": observer.summary(),
     }
 
 

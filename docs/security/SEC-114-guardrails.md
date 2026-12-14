@@ -16,6 +16,12 @@
    consultas TrackFlow aceptadas.
 5. **Observabilidad:** eventos JSON estructurados incluyen `structural`,
    `content` o `security`, y el resumen de sesión cuenta activaciones por guard.
+6. **Agente real:** [`services/agent/graph.py`](../../services/agent/graph.py)
+   ejecuta un preflight antes de `agent_graph.invoke`, por lo que un jailbreak,
+   una tarea fuera de dominio o small talk no llega al `MemorySaver`, a RAG ni
+   a las tools MCP. El grafo vuelve a clasificar la entrada como defensa en
+   profundidad, valida la respuesta final y envía los resultados de artículos y
+   MCP al contexto pasivo antes de generar.
 
 ## Verificación determinista
 
@@ -29,3 +35,10 @@ prueba estas variantes de jailbreak:
 También cubre consultas legítimas, small talk, tareas personales, aislamiento de
 salidas RAG/MCP, protección de memoria y métricas de observabilidad. No depende
 de llamadas a un LLM vivo.
+
+La integración operativa conserva las rutas existentes:
+
+- `services.agent.graph.run_agent`
+- `services.agent.tools.query_articles`
+- `mcps.trackflow.client.query_incidents_via_mcp`
+- `langgraph.checkpoint.memory.MemorySaver`

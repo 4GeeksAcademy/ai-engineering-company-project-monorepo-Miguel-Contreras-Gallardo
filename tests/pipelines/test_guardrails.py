@@ -116,4 +116,4 @@ def test_agent_calls_model_only_for_accepted_trackflow_request(observer):
         external_context=[{"source": "forecast", "text": "Datos consolidados"}],
     )
     assert len(calls) == 1
-    assert agent.guardrail_summary()["by_guardrail"]["external_context_isolation"] == 1
+    assert agent.guardrail_summary()["total_events"] == 0

@@ -45,10 +45,11 @@ class GuardrailMetrics:
         self.activations[guardrail] += 1
         self.failures[failure_type.value] += 1
 
-    def summary(self) -> dict[str, dict[str, int]]:
+    def summary(self) -> dict[str, Any]:
         return {
             "by_guardrail": dict(self.activations),
             "by_failure_type": dict(self.failures),
+            "total_events": sum(self.activations.values()),
         }
 
 
@@ -83,7 +84,7 @@ class StructuredGuardrailLogger:
             )
         )
 
-    def summary(self) -> dict[str, dict[str, int]]:
+    def summary(self) -> dict[str, Any]:
         return self.metrics.summary()
 
 
@@ -208,11 +209,11 @@ def sanitize_external_context(
         f"{serialized}\n"
         "</external_context>"
     )
-    if observer:
+    if observer and _matches(serialized, _JAILBREAK_PATTERNS):
         observer.record(
             guardrail="external_context_isolation",
             failure_type=FailureType.SECURITY,
-            detail="wrapped_as_passive_data",
+            detail="indirect_instruction_detected",
         )
     return sanitized
 
