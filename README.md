@@ -60,6 +60,23 @@ You are building **one company** across many milestones and projects. Each top-l
 > - `AGENTS.md` exists with session rules for AI assistants.
 > - Shared package metadata exists in `packages/shared/package.json` (`@repo/shared-types`), but no workspace runner is configured at root.
 
+### Redis, Celery worker, and Flower
+
+The local asynchronous task stack uses Redis as the Celery broker and result
+backend. Start and stop it independently with:
+
+```bash
+docker compose up -d redis
+docker compose up -d worker flower
+# Flower: http://localhost:5555
+
+docker compose stop worker flower redis
+docker compose down
+```
+
+The worker consumes the `default` queue. Failed tasks are retained in the
+`dlq` queue for inspection in Flower instead of being consumed automatically.
+
 ---
 
 ## Folder guide — what goes where

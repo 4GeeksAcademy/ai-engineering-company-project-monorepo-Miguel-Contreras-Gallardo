@@ -87,7 +87,9 @@ def generate_telemetry_report(
         )
     except Exception as exc:
         duration_ms = (time.perf_counter() - started) * 1000
-        error_message = f"{type(exc).__name__}: {exc}"
+        detail = getattr(exc, "detail", str(exc))
+        error_message = f"{type(exc).__name__}: {detail}"
+        serializable_error = RuntimeError(error_message)
         if self.request.retries >= self.max_retries:
             _log_task(
                 logging.ERROR,
@@ -117,7 +119,7 @@ def generate_telemetry_report(
                 duration_ms=duration_ms,
                 message=error_message,
             )
-            raise
+            raise serializable_error from exc
 
         countdown = 2 ** self.request.retries
         _log_task(
@@ -128,7 +130,7 @@ def generate_telemetry_report(
             duration_ms=duration_ms,
             message=f"{error_message}; countdown={countdown}s",
         )
-        raise self.retry(exc=exc, countdown=countdown)
+        raise self.retry(exc=serializable_error, countdown=countdown)
 
     duration_ms = (time.perf_counter() - started) * 1000
     _log_task(

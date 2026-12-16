@@ -32,6 +32,7 @@ _PAGE_SIZE = 1000
 _MAX_EVENTS = 10000
 _DEFAULT_PERIOD = timedelta(days=7)
 _MAX_PERIOD = timedelta(days=31)
+_EVENT_COLUMNS = ["timestamp", "event_type", "properties"]
 
 
 def _fetch_events(
@@ -126,16 +127,16 @@ def telemetry_report(
 def _build_metrics_report(start_date: datetime, end_date: datetime) -> dict:
     """Fetch events and run each Pandas metric with the resolved period."""
     event_frame = pd.DataFrame(_fetch_events(start_date, end_date))
-    if event_frame.empty and not {"timestamp", "event_type", "properties"}.issubset(event_frame.columns):
-        event_frame = pd.DataFrame(columns=["timestamp", "event_type", "properties"])
+    if event_frame.empty:
+        event_frame = pd.DataFrame(columns=_EVENT_COLUMNS)
     auth_events = _fetch_events(
         start_date,
         end_date,
         event_types=("login_failed", "login_succeeded"),
     )
     auth_frame = pd.DataFrame(auth_events)
-    if auth_frame.empty and not {"timestamp", "event_type", "properties"}.issubset(auth_frame.columns):
-        auth_frame = pd.DataFrame(columns=["timestamp", "event_type", "properties"])
+    if auth_frame.empty:
+        auth_frame = pd.DataFrame(columns=_EVENT_COLUMNS)
     start = pd.Timestamp(start_date)
     end = pd.Timestamp(end_date)
     return {
