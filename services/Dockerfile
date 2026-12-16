@@ -15,6 +15,8 @@ RUN uv pip install --system -r requirements.txt
 # Copiar código fuente
 COPY services/api/ .
 COPY services/telemetry/ /app/services/telemetry/
+COPY services/celery_app.py /app/services/celery_app.py
+COPY services/celery_tasks.py /app/services/celery_tasks.py
 COPY services/reporting/ /app/services/reporting/
 COPY data/pipelines/ /app/data/pipelines/
 COPY data/process/reporting/ /app/data/process/reporting/

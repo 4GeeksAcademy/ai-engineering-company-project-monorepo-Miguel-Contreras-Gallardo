@@ -21,6 +21,7 @@ from app.db import get_db
 from app.routers.incidents import router as incidents_router
 from app.routers.telemetry import router as telemetry_router
 from app.routers.telemetry_reports import router as telemetry_reports_router
+from app.routers.tasks import router as tasks_router
 from app.routers.rag import router as rag_router
 from app.routers.agent import router as agent_router
 from app.schemas.health import HealthResponse
@@ -97,6 +98,7 @@ def create_app() -> FastAPI:
     application.include_router(incidents_router)
     application.include_router(telemetry_router)
     application.include_router(telemetry_reports_router)
+    application.include_router(tasks_router)
     application.include_router(create_reporting_router(get_db))
     application.include_router(articles.router)
     application.include_router(inventory.router)
@@ -109,6 +111,7 @@ def create_app() -> FastAPI:
     # NO se re-incluye incidents_router: su prefijo ya es /api/v1/incidents.
     application.include_router(telemetry_router, prefix="/api")
     application.include_router(telemetry_reports_router, prefix="/api")
+    application.include_router(tasks_router, prefix="/api")
     application.include_router(create_reporting_router(get_db), prefix="/api")
     application.include_router(articles.router, prefix="/api")
     application.include_router(inventory.router, prefix="/api")

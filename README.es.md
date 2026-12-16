@@ -60,6 +60,23 @@ Estás construyendo **una sola empresa** a lo largo de muchos hitos y proyectos.
 > - `AGENTS.md` existe con reglas de sesión para asistentes IA.
 > - Existe metadata del paquete compartido en `packages/shared/package.json` (`@repo/shared-types`), pero aún no hay runner de workspace en raíz.
 
+### Redis, worker de Celery y Flower
+
+El stack local de tareas asíncronas usa Redis como broker y backend de
+resultados de Celery. Puedes levantarlo y detenerlo de forma independiente:
+
+```bash
+docker compose up -d redis
+docker compose up -d worker flower
+# Flower: http://localhost:5555
+
+docker compose stop worker flower redis
+docker compose down
+```
+
+El worker consume la cola `default`. Las tareas fallidas se conservan en la
+cola `dlq` para inspección en Flower, sin consumo automático.
+
 ---
 
 ## Guía de carpetas — qué va en cada una

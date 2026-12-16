@@ -6,6 +6,7 @@ from sqlalchemy import engine_from_config, pool
 from app.config import settings
 from app.db.base import Base
 from app.db import models  # noqa: F401
+from app.models import dead_letter_task  # noqa: F401
 from app.models import job_run  # noqa: F401
 
 

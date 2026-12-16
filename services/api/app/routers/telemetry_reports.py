@@ -10,7 +10,7 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 
 from app.config import settings
-from app.services.response_cache import get_or_set
+from services.celery_tasks import generate_telemetry_report
 
 # In the monorepo, the metrics pipeline is a sibling of ``api``. The Docker
 # image copies it under /app/services/telemetry, so resolve either layout.
@@ -32,6 +32,7 @@ _PAGE_SIZE = 1000
 _MAX_EVENTS = 10000
 _DEFAULT_PERIOD = timedelta(days=7)
 _MAX_PERIOD = timedelta(days=31)
+_EVENT_COLUMNS = ["timestamp", "event_type", "properties"]
 
 
 def _fetch_events(
@@ -89,14 +90,16 @@ def _fetch_events(
         ) from None
 
 
-@router.get("/report", summary="Reporte técnico-operacional de telemetría")
+@router.get(
+    "/report",
+    status_code=202,
+    summary="Encola el reporte técnico-operacional de telemetría",
+)
 def telemetry_report(
     start_date: datetime | None = Query(None, description="Inicio inclusivo (ISO 8601)"),
     end_date: datetime | None = Query(None, description="Fin inclusivo (ISO 8601)"),
-) -> dict:
-    """Return cached daily volume and technical error-rate metrics."""
-    requested_start_date = start_date
-    requested_end_date = end_date
+) -> dict[str, str]:
+    """Queue daily volume and technical error-rate metrics."""
     now = datetime.now(timezone.utc)
     end = end_date or now
     start = start_date or (end - _DEFAULT_PERIOD)
@@ -114,30 +117,26 @@ def telemetry_report(
         raise HTTPException(status_code=422, detail="Report period cannot exceed 31 days")
     start_date, end_date = start, end
 
-    cache_start = requested_start_date.isoformat() if requested_start_date is not None else "default-start"
-    cache_end = requested_end_date.isoformat() if requested_end_date is not None else "default-end"
-    cache_key = f"telemetry-report:{settings.supabase_telemetry_url}:{cache_start}:{cache_end}"
-    report = get_or_set(
-        cache_key,
-        lambda: _build_metrics_report(start_date, end_date),
-        ttl_seconds=60.0,
+    task = generate_telemetry_report.delay(
+        start_date.isoformat(),
+        end_date.isoformat(),
     )
-    return report
+    return {"task_id": task.id}
 
 
 def _build_metrics_report(start_date: datetime, end_date: datetime) -> dict:
     """Fetch events and run each Pandas metric with the resolved period."""
     event_frame = pd.DataFrame(_fetch_events(start_date, end_date))
-    if event_frame.empty and not {"timestamp", "event_type", "properties"}.issubset(event_frame.columns):
-        event_frame = pd.DataFrame(columns=["timestamp", "event_type", "properties"])
+    if event_frame.empty:
+        event_frame = pd.DataFrame(columns=_EVENT_COLUMNS)
     auth_events = _fetch_events(
         start_date,
         end_date,
         event_types=("login_failed", "login_succeeded"),
     )
     auth_frame = pd.DataFrame(auth_events)
-    if auth_frame.empty and not {"timestamp", "event_type", "properties"}.issubset(auth_frame.columns):
-        auth_frame = pd.DataFrame(columns=["timestamp", "event_type", "properties"])
+    if auth_frame.empty:
+        auth_frame = pd.DataFrame(columns=_EVENT_COLUMNS)
     start = pd.Timestamp(start_date)
     end = pd.Timestamp(end_date)
     return {
