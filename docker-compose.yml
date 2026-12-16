@@ -45,6 +45,23 @@ services:
     networks:
       - trackflow-net
 
+  redis:
+    image: redis:7-alpine
+    container_name: trackflow-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory-policy noeviction
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - redisdata:/data
+    networks:
+      - trackflow-net
+
   # ── API FastAPI ────────────────────────────────────────────────────────────
   api:
     build:
@@ -61,6 +78,7 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-trackflow}:${POSTGRES_PASSWORD:-trackflow}@postgres:5432/${POSTGRES_DB:-trackflow}
       DEBUG: ${DEBUG:-true}
       QDRANT_URL: http://qdrant:6333
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     volumes:
       - ./services/api/app:/app/app
     depends_on:
@@ -68,7 +86,48 @@ services:
         condition: service_healthy
       qdrant:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     command: uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+    networks:
+      - trackflow-net
+
+  worker:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+    container_name: trackflow-worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-trackflow}:${POSTGRES_PASSWORD:-trackflow}@postgres:5432/${POSTGRES_DB:-trackflow}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: celery -A services.celery_app worker --loglevel=info -Q default
+    networks:
+      - trackflow-net
+
+  flower:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+    container_name: trackflow-flower
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    ports:
+      - "5555:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: celery -A services.celery_app flower --port=5555
     networks:
       - trackflow-net
 
@@ -93,6 +152,7 @@ services:
 volumes:
   pgdata:
   qdrantdata:
+  redisdata:
 
 networks:
   trackflow-net:

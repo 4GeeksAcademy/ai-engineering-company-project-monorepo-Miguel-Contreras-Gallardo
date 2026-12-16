@@ -1,0 +1,3 @@
+event_id,session_id,event_type,schema_version,request_id,received_at
+evt-001,sess-100,shipment_delivered,1.0,req-101,2025-01-15T10:15:01
+evt-002,sess-101,order_created,1.0,req-102,2025-01-15T14:30:02
