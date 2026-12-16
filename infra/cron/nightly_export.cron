@@ -1,0 +1,2 @@
+# TrackFlow telemetry export: previous UTC day, every day at 02:00 UTC.
+0 2 * * * cd /opt/trackflow && .venv/bin/python scripts/nightly_export.py >> /var/log/trackflow/nightly-export.log 2>&1
