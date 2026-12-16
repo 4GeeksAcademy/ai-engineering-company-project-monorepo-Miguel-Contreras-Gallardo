@@ -117,9 +117,9 @@ def run() -> int:
         subprocess.run(
             [
                 "python",
-                "-m",
-                "data.pipelines.telemetry_kpi_daily.run",
-                "--no-prefect",
+                "data/pipelines/pipeline.py",
+                "--trigger-type",
+                "scheduled",
             ],
             check=True,
             capture_output=True,
